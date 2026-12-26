@@ -269,7 +269,9 @@ process.stdin.on('end', () => {
     let effort = '';
     try {
       const settings = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8'));
-      const lvl = settings.effortLevel || 'default';
+      // Live payload first, then per-model setting, then legacy global setting
+      const modelId = (i.model?.id || '').replace(/\[.*\]$/, '');
+      const lvl = i.effort?.level || settings.modelSettings?.[modelId]?.effortLevel || settings.effortLevel || 'default';
       const ORANGE = '\x1b[38;5;208m';
       const effortColor = {
         low: DIM,
@@ -483,7 +485,8 @@ process.stdin.on('end', () => {
     for (const f of fullLeftRows) maxFull = Math.max(maxFull, dw(f) + 2);
     let LEFT_W = Math.max(LEFT_INNER, maxFull);
     // Total box = terminal width exactly. No wider, no narrower.
-    let TERM_W = process.stdout.columns || process.stderr.columns || 0;
+    // Claude Code sets COLUMNS to the terminal width; prefer it over slow probing.
+    let TERM_W = parseInt(process.env.COLUMNS, 10) || process.stdout.columns || process.stderr.columns || 0;
     if (!TERM_W && process.platform === 'win32') {
       try {
         const r = spawnSync('powershell.exe', ['-NoProfile', '-c', '$Host.UI.RawUI.WindowSize.Width'], { encoding: 'utf8', timeout: 2000 });
