@@ -173,8 +173,32 @@ process.stdin.on('end', () => {
     // observation. Share snapshots via ~/.claude/rate-limit-snapshots.json so
     // every session can see the highest observed %used within the same window.
     const rlSnapFile = path.join(os.homedir(), '.claude', 'rate-limit-snapshots.json');
+    // obs = when this session's rate_limits were actually observed, i.e. its
+    // last API response (= last assistant entry in the transcript). `t` is
+    // refreshed every 30s even for idle sessions holding cached numbers, so it
+    // can't tell fresh data from stale (e.g. a high % from before a plan upgrade).
+    // Transcript mtime isn't usable either: metadata lines get appended without
+    // any API call. Read only the tail to keep this cheap.
+    let obs = 0;
+    try {
+      const tp = i.transcript_path;
+      const st = fs.statSync(tp);
+      const n = Math.min(st.size, 262144);
+      const buf = Buffer.alloc(n);
+      const fd = fs.openSync(tp, 'r');
+      try { fs.readSync(fd, buf, 0, n, st.size - n); } finally { fs.closeSync(fd); }
+      const lines = buf.toString('utf8').split('\n');
+      for (let k = lines.length - 1; k >= 0; k--) {
+        if (!lines[k].includes('"type":"assistant"')) continue;
+        try {
+          const j = JSON.parse(lines[k]);
+          if (j.type === 'assistant' && j.timestamp) { obs = Math.floor(Date.parse(j.timestamp) / 1000) || 0; break; }
+        } catch (e) {}
+      }
+    } catch (e) {}
     const mySnap = {
       t: _nowSec,
+      obs,
       five_hour: i.rate_limits?.five_hour || null,
       seven_day: i.rate_limits?.seven_day || null,
     };
@@ -199,13 +223,17 @@ process.stdin.on('end', () => {
     //   1. Collect snapshots whose resets_at is still in the future (live).
     //   2. Pick the group with the LATEST resets_at (most recent observation
     //      of the current window — session made an API call most recently).
-    //   3. Return MAX used_percentage in that group.
+    //   3. Within that group, keep only the most recently OBSERVED snapshots
+    //      (obs within OBS_TIE_SEC of the newest) and return their MAX.
+    //      Plain MAX assumed usage only grows within a window — false after a
+    //      plan upgrade or quota reset, where idle sessions kept the old high %.
     //   4. If no live snapshots and my own payload is fresh → use payload.
     //   5. Otherwise 0 (everyone rolled over, nothing to show).
     // Sanity cap: 5h window resets within 5h, 7d within 7d. Anything >8d in
     // the future is garbage (malformed payload or bad test data) and would
     // otherwise win the "latest resets_at" tiebreak and poison the display.
     const MAX_FUTURE_SEC = 8 * 86400;
+    const OBS_TIE_SEC = 120;
     const aggMax = (field) => {
       const myRL = i.rate_limits?.[field];
       const liveSnaps = [];
@@ -214,7 +242,7 @@ process.stdin.on('end', () => {
         if (s && typeof s.used_percentage === 'number'
             && s.resets_at > _nowSec
             && s.resets_at - _nowSec <= MAX_FUTURE_SEC) {
-          liveSnaps.push(s);
+          liveSnaps.push({ ...s, obs: snap.obs || 0 });
         }
       }
       if (liveSnaps.length === 0) {
@@ -223,9 +251,12 @@ process.stdin.on('end', () => {
       }
       let latestR = 0;
       for (const s of liveSnaps) if (s.resets_at > latestR) latestR = s.resets_at;
+      const group = liveSnaps.filter(s => s.resets_at === latestR);
+      let latestObs = 0;
+      for (const s of group) if (s.obs > latestObs) latestObs = s.obs;
       let max = 0;
-      for (const s of liveSnaps) {
-        if (s.resets_at === latestR && s.used_percentage > max) max = s.used_percentage;
+      for (const s of group) {
+        if (s.obs >= latestObs - OBS_TIE_SEC && s.used_percentage > max) max = s.used_percentage;
       }
       return max;
     };
@@ -270,8 +301,10 @@ process.stdin.on('end', () => {
     try {
       const settings = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8'));
       // Live payload first, then per-model setting, then legacy global setting
+      const fromInput = typeof i.effort === 'string' ? i.effort : (i.effort?.level || i.effort_level);
       const modelId = (i.model?.id || '').replace(/\[.*\]$/, '');
-      const lvl = i.effort?.level || settings.modelSettings?.[modelId]?.effortLevel || settings.effortLevel || 'default';
+      const perModel = settings.modelSettings?.[modelId]?.effortLevel;
+      const lvl = fromInput || perModel || settings.effortLevel || 'default';
       const ORANGE = '\x1b[38;5;208m';
       const effortColor = {
         low: DIM,

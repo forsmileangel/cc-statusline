@@ -98,7 +98,7 @@ cp ~/cc-statusline/hooks/*.js ~/.claude/hooks/
 
 **Delta-based 累積 cost / duration / lines / tokens。** Claude Code 偶爾會在 session 中途 reset `cost.total_cost_usd`、`total_duration_ms` 等（context compact、auto-recovery 等）。Statusline 在 `/tmp/claude-cum-<sid>.json` 追蹤增量 — payload 值掉下時只重設 baseline，累積總值絕不倒退。`--continue`、`--resume` 都能延續，因為 cum 檔以 session_id 為 key。
 
-**跨 session quota 聚合。** Quota 是跨所有 Claude Code session 共享的，但每個 session 的 payload 只反映自己當下的快照。Statusline 在每次 render 把 snapshot 寫入 `~/.claude/rate-limit-snapshots.json`，並做跨 session 聚合 — 取出 `resets_at` 最晚（= 最近 API 觀察）的 snapshot 那組，取 MAX `used_percentage`。所有 session 都會收斂到同一個顯示值。
+**跨 session quota 聚合。** Quota 是跨所有 Claude Code session 共享的，但每個 session 的 payload 只反映自己當下的快照。Statusline 在每次 render 把 snapshot 寫入 `~/.claude/rate-limit-snapshots.json`，並做跨 session 聚合 — 取出 `resets_at` 最晚（= 目前窗口）的 snapshot 那組，只留最近一次從 API 觀察到的（與最新的相差 2 分鐘內），再取 MAX `used_percentage`。閒置 session 若還留著升級方案或額度重置前的舊數字，會被忽略。所有 session 都會收斂到同一個顯示值。
 
 **全 session 累積 cost + tokens。** `cost $TOTAL ($SESSION this session)` 和 `tokens TOTAL (SESSION this session)` 兩個欄位都把 tmpdir 裡所有 `claude-cum-*.json` 加總，能同時看見**終身**花費/用量 + **本 session** 當下值。
 
